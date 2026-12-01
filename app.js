@@ -16,6 +16,11 @@ function load() {
 }
 function save() { try { localStorage.setItem("bolhisaab", JSON.stringify(db)); } catch (err) {} }
 const cap = (w) => (w ? w[0].toUpperCase() + w.slice(1) : "");
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+function example() {
+  const c = pick(Object.keys(db.balances)), i = pick(Object.keys(db.rates));
+  return `${cap(c)} ko ${pick([1, 2, 5])} kilo ${i} diya, ${pick([20, 30, 40, 50])} mile.`;
+}
 
 // Devanagari output from Hindi speech recognition is mapped to Hinglish words.
 const DEV = {
@@ -26,7 +31,7 @@ const DEV = {
   "हिसाब": "hisaab", "आज": "aaj", "का": "ka", "रुपये": "rupaye", "रुपए": "rupaye",
   "रमेश": "ramesh", "सीता": "sita", "गुप्ता": "gupta", "हाँ": "haan", "हां": "haan",
   "नहीं": "nahi", "सही": "sahi", "ठीक": "theek", "है": "hai", "सामान": "saman",
-  "आधा": "0.5", "हटाओ": "hatao", "पूरे": "poore",
+  "आधा": "0.5", "हटाओ": "hatao", "पूरे": "poore", "दी": "di", "बेचा": "becha", "बेची": "bechi", "लिया": "liya", "ली": "li",
 };
 const WORDS = { ek: 1, do: 2, teen: 3, char: 4, paanch: 5, chhe: 6, saat: 7, aath: 8, nau: 9, das: 10, bees: 20, pachas: 50, sau: 100 };
 const ALIAS = { rice: "chawal", chaaval: "chawal", sugar: "cheeni", oil: "tel", flour: "atta", daal: "dal", udhar: "udhaar" };
@@ -47,11 +52,15 @@ function findKey(s, table) {
 // Turn one spoken sentence into a structured entry.
 function parse(raw) {
   const s = normalize(raw);
-  const item = findKey(s, db.rates);
+  let item = findKey(s, db.rates);
+  if (!item) { // a new item the shop has not used before
+    const ni = s.match(/\b(?:kilo|kg|litre|l|packet) ([^\d\s]+) (?:diya|di|becha|bechi|liya|li|aaya|mangaya)\b/) || s.match(/^([^\d\s]+) (?:ab|rate)\b/);
+    if (ni) item = ni[1];
+  }
   let customer = findKey(s, db.balances);
   if (!customer) {
-    const m = s.match(/^([a-z]+) (ko|ne|ka)\b/);
-    if (m && m[1] !== item && m[1] !== "aaj") customer = m[1];
+    const m = s.match(/^(\S+) (ko|ne|ka)\b/);
+    if (m && m[1] !== item && m[1] !== "aaj" && !/^\d/.test(m[1])) customer = m[1];
   }
   const e = { raw, customer, item, nums: (s.match(/\d+(\.\d+)?/g) || []).map(Number) };
   const q = s.match(/(\d+(\.\d+)?) ?(kilo|kg|litre|l|packet)\b/);
@@ -62,18 +71,18 @@ function parse(raw) {
   e.billSaid = said ? Number(said[1]) : null;
   if (/kitna.*baaki|baaki.*kitna|baaki hai/.test(s)) e.type = "query";
   else if (/hisaab/.test(s)) e.type = "today";
-  else if (item && /\b(ab|rate)\b/.test(s) && !/diya/.test(s)) e.type = "rate";
+  else if (item && /\b(ab|rate)\b/.test(s) && !/\b(diya|di)\b/.test(s)) e.type = "rate";
   else if (/aaya|mangaya/.test(s)) e.type = "stock";
   else if (customer && /diye|jama/.test(s) && !item && !/udhaar/.test(s)) e.type = "payment";
   else if (customer && /udhaar/.test(s)) e.type = "udhaar";
-  else if (customer && /diya|becha|liya/.test(s)) e.type = "sale";
+  else if (customer && /\b(diya|di|becha|bechi|liya|li)\b/.test(s)) e.type = "sale";
   else e.type = "unknown";
   return e;
 }
 
 // Decide what to ask, confirm or answer.
 function route(e) {
-  if (e.type === "unknown") return reply("Samajh nahi aaya. Jaise boliye: Ramesh ko 1 kilo chawal diya, 40 mile.");
+  if (e.type === "unknown") return reply("Samajh nahi aaya. Jaise boliye: " + example());
   if (e.type === "query") {
     if (!e.customer || !(e.customer in db.balances)) return reply("Kiska hisaab? Naam boliye.");
     return reply(`${cap(e.customer)} ka baaki ₹${db.balances[e.customer]}.`);
@@ -100,15 +109,22 @@ function route(e) {
   // sale or udhaar
   if (!e.item && e.billSaid == null) return ask(e, "item", "Kaunsa item?");
   if (e.item && e.qty == null && e.billSaid == null) return ask(e, "qty", "Kitna kilo?");
-  const rate = e.item ? db.rates[e.item] : 0;
+  let rate = e.item ? db.rates[e.item] : 0;
+  if (e.item && rate == null) { // new item: learn its rate
+    if (e.billSaid != null && e.qty) rate = Math.round(e.billSaid / e.qty);
+    else if (e.rate) rate = e.rate;
+    else return ask(e, "rate", `${cap(e.item)} naya item hai. Iska rate kya hai?`);
+    e.newRate = rate;
+    e.isNewItem = true;
+  }
   e.bill = e.billSaid ?? rate * e.qty;
-  if (e.billSaid != null && e.item && e.qty && e.billSaid !== rate * e.qty) e.newRate = Math.round(e.billSaid / e.qty);
+  if (!e.isNewItem && e.billSaid != null && e.item && e.qty && e.billSaid !== rate * e.qty) e.newRate = Math.round(e.billSaid / e.qty);
   if (e.type === "udhaar" && e.received == null) e.received = 0;
   if (e.received == null) return ask(e, "received", "Kitne rupaye mile?");
   if (e.received === "full") e.received = e.bill;
   e.due = Math.max(0, e.bill - e.received);
   const what = e.item ? `${cap(e.item)} ${e.qty} kilo, ` : "";
-  const note = e.newRate ? ` Rate ₹${e.newRate} kilo kar dun?` : "";
+  const note = e.isNewItem ? ` Naya item ${cap(e.item)}, rate ₹${e.newRate} kilo.` : e.newRate ? ` Rate ₹${e.newRate} kilo kar dun?` : "";
   return confirm(e, `${what}₹${e.bill}, mila ₹${e.received}, ${cap(e.customer)} ka baaki ₹${e.due}.${note}`);
 }
 
@@ -118,7 +134,7 @@ function fill(text) {
   asking = null;
   const s = normalize(text);
   const n = (s.match(/\d+(\.\d+)?/) || [])[0];
-  if (field === "item") e.item = findKey(s, db.rates);
+  if (field === "item") e.item = findKey(s, db.rates) || s.split(" ")[0] || null;
   else if (field === "received" && /poore|pura|full|sab/.test(s)) e.received = "full";
   else if (n != null) e[field] = Number(n);
   route(e);
@@ -162,7 +178,7 @@ function commit(e) {
   const c = e.customer;
   if (c && !(c in db.balances)) db.balances[c] = 0;
   if (e.newRate) db.rates[e.item] = e.newRate;
-  if (e.type === "rate") { db.rates[e.item] = e.rate; save(); return render(); }
+  if (e.type === "rate") { db.rates[e.item] = e.rate; if (!(e.item in db.stock)) db.stock[e.item] = 0; save(); return render(); }
   const now = new Date();
   const row = Object.assign({
     id: now.getTime(),
@@ -171,7 +187,7 @@ function commit(e) {
   }, previewRow(e));
   if (e.type === "sale" || e.type === "udhaar") {
     db.balances[c] += e.due;
-    if (e.item && e.qty) db.stock[e.item] -= e.qty;
+    if (e.item && e.qty) db.stock[e.item] = e.isNewItem ? 0 : (db.stock[e.item] || 0) - e.qty;
   } else if (e.type === "payment") {
     db.balances[c] -= e.amount;
   } else if (e.type === "stock") {
@@ -185,8 +201,8 @@ function removeAt(i) {
   const r = db.entries.splice(i, 1)[0];
   if (!r) return;
   if (r.customer) db.balances[r.customer] -= r.due;
-  if (r.type === "stock") db.stock[r.item] -= r.qty;
-  else if (r.item) db.stock[r.item] += r.qty;
+  if (r.type === "stock") db.stock[r.item] = (db.stock[r.item] || 0) - r.qty;
+  else if (r.item) db.stock[r.item] = (db.stock[r.item] || 0) + r.qty;
   save(); render();
   $("status").textContent = "Entry hata di.";
 }
@@ -287,3 +303,4 @@ $("no").onclick = () => answerConfirm("nahi");
 $("csv").onclick = downloadCsv;
 $("textForm").onsubmit = (ev) => { ev.preventDefault(); const v = $("textIn").value; $("textIn").value = ""; if (v.trim()) handleText(v); };
 render();
+$("status").textContent = "Jaise boliye: " + example();
