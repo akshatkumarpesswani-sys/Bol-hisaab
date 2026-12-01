@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 const DEFAULT = {
   rates: { chawal: 65, cheeni: 45, atta: 40, dal: 120, tel: 150 },
   stock: { chawal: 100, cheeni: 50, atta: 80, dal: 40, tel: 30 },
-  balances: { ramesh: 0, sita: 120, gupta: 0 },
+  balances: {},
   entries: [],
 };
 let db = load();
@@ -11,14 +11,20 @@ let pending = null; // entry waiting for haan / nahi
 let asking = null;  // { e, field } waiting for a missing value
 
 function load() {
-  try { return JSON.parse(localStorage.getItem("bolhisaab")) || structuredClone(DEFAULT); }
-  catch (err) { return structuredClone(DEFAULT); }
+  try {
+    const saved = JSON.parse(localStorage.getItem("bolhisaab"));
+    return saved ? Object.assign(structuredClone(DEFAULT), saved) : structuredClone(DEFAULT);
+  } catch (err) {
+    return structuredClone(DEFAULT);
+  }
 }
 function save() { try { localStorage.setItem("bolhisaab", JSON.stringify(db)); } catch (err) {} }
 const cap = (w) => (w ? w[0].toUpperCase() + w.slice(1) : "");
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
 function example() {
-  const c = pick(Object.keys(db.balances)), i = pick(Object.keys(db.rates));
+  const names = Object.keys(db.balances);
+  const c = names.length ? pick(names) : pick(["Ramesh", "Sita", "Gupta"]);
+  const i = pick(Object.keys(db.rates));
   return `${cap(c)} ko ${pick([1, 2, 5])} kilo ${i} diya, ${pick([20, 30, 40, 50])} mile.`;
 }
 
@@ -281,8 +287,10 @@ const totalUdhaar = () => Object.values(db.balances).reduce((a, b) => a + Math.m
 function render() {
   $("tReceived").textContent = "₹" + todayReceived();
   $("tUdhaar").textContent = "₹" + totalUdhaar();
-  $("balances").innerHTML = Object.entries(db.balances)
-    .map(([n, b]) => `<span class="${b > 0 ? "red" : "green"}">${cap(n)}: ₹${b}</span>`).join(" &nbsp; ");
+  const balEntries = Object.entries(db.balances);
+  $("balances").innerHTML = balEntries.length
+    ? balEntries.map(([n, b]) => `<span class="${b > 0 ? "red" : "green"}">${cap(n)}: ₹${b}</span>`).join(" &nbsp; ")
+    : "Abhi koi baaki nahi";
   $("stock").textContent = Object.entries(db.stock).map(([i, q]) => `${cap(i)} ${q}kg`).join(", ");
   $("rows").innerHTML = db.entries.map((r, i) => ({ r, i })).reverse().map(({ r, i }) =>
     `<tr><td>${r.date}<br>${r.time || ""}${isRepeat(r, i) ? '<br><span class="rep">Repeat?</span>' : ""}</td><td>${cap(r.customer)}</td><td>${cap(r.item)}</td><td>${r.qty || ""}</td><td>${r.bill || ""}</td><td>${r.received || ""}</td><td>${r.due > 0 ? r.due : ""}</td><td><button class="del" onclick="removeAt(${i})" aria-label="Delete entry">🗑</button></td></tr>`).join("");
