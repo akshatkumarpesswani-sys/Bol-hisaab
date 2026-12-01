@@ -125,6 +125,10 @@ function fill(text) {
 }
 function confirm(e, text) {
   if (e.customer && !(e.customer in db.balances)) text = `Naya customer ${cap(e.customer)}. ` + text;
+  const prev = previewRow(e);
+  const dup = ["sale", "udhaar", "payment", "stock"].includes(e.type) &&
+    db.entries.some((o) => keyOf(o) === keyOf(prev) && Date.now() - o.id < 10 * 60 * 1000);
+  if (dup) text = "Ye entry abhi hi ki thi, dobara? " + text;
   pending = e;
   $("cardText").textContent = text + " Sahi hai?";
   $("card").style.display = "block";
@@ -139,35 +143,56 @@ function answerConfirm(text) {
   if (/(nahi|no|galat)/.test(s)) { closeCard(); return reply("Kya galat tha: customer, item ya paise? Dobara boliye."); }
   reply("Haan ya nahi boliye.");
 }
-function closeCard() { pending = null; $("card").style.display = "none"; }
+function closeCard() { pending = null; $("card").style.display = "none"; if (listening && rec) rec.stop(); }
+
+const keyOf = (r) => [r.type, r.customer, r.item, r.qty, r.bill, r.received, r.due].join("|");
+function previewRow(e) {
+  const r = { type: e.type, customer: e.customer || "", item: e.item || "", qty: e.qty || 0, bill: 0, received: 0, due: 0 };
+  if (e.type === "sale" || e.type === "udhaar") Object.assign(r, { bill: e.bill, received: e.received, due: e.due });
+  else if (e.type === "payment") Object.assign(r, { received: e.amount, due: -e.amount });
+  else if (e.type === "stock") r.bill = e.billSaid || 0;
+  return r;
+}
+// An entry counts as a repeat if the same one was saved within 10 minutes.
+function isRepeat(r, i) {
+  return db.entries.some((o, j) => j !== i && keyOf(o) === keyOf(r) && Math.abs(o.id - r.id) < 10 * 60 * 1000);
+}
 
 function commit(e) {
   const c = e.customer;
   if (c && !(c in db.balances)) db.balances[c] = 0;
   if (e.newRate) db.rates[e.item] = e.newRate;
   if (e.type === "rate") { db.rates[e.item] = e.rate; save(); return render(); }
-  const row = { date: new Date().toLocaleDateString("en-IN"), type: e.type, customer: c || "", item: e.item || "", qty: e.qty || 0, bill: 0, received: 0, due: 0 };
+  const now = new Date();
+  const row = Object.assign({
+    id: now.getTime(),
+    date: now.toLocaleDateString("en-IN"),
+    time: now.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
+  }, previewRow(e));
   if (e.type === "sale" || e.type === "udhaar") {
-    Object.assign(row, { bill: e.bill, received: e.received, due: e.due });
     db.balances[c] += e.due;
     if (e.item && e.qty) db.stock[e.item] -= e.qty;
   } else if (e.type === "payment") {
-    Object.assign(row, { received: e.amount, due: -e.amount });
     db.balances[c] -= e.amount;
   } else if (e.type === "stock") {
-    row.bill = e.billSaid || 0;
     db.stock[e.item] = (db.stock[e.item] || 0) + e.qty;
   }
   db.entries.push(row);
   save(); render();
 }
-function undo() {
-  const r = db.entries.pop();
-  if (!r) return reply("Hatane ke liye koi entry nahi hai.");
+// Delete one entry and reverse its effect on balances and stock.
+function removeAt(i) {
+  const r = db.entries.splice(i, 1)[0];
+  if (!r) return;
   if (r.customer) db.balances[r.customer] -= r.due;
   if (r.type === "stock") db.stock[r.item] -= r.qty;
   else if (r.item) db.stock[r.item] += r.qty;
   save(); render();
+  $("status").textContent = "Entry hata di.";
+}
+function undo() {
+  if (!db.entries.length) return reply("Hatane ke liye koi entry nahi hai.");
+  removeAt(db.entries.length - 1);
   reply("Pichhli entry hata di.");
 }
 
@@ -180,37 +205,57 @@ function handleText(text) {
   route(parse(text));
 }
 
-// Speech in and out (browser built-ins).
+// Speech in and out (browser built-ins). One recognizer is reused, so Chrome asks for the mic only once.
+let rec = null, listening = false, retries = 0;
+const needsAnswer = () => Boolean(pending || asking);
 function say(text) {
-  if (!window.speechSynthesis) return;
+  const next = () => { if (needsAnswer()) startRec(); }; // keep listening for the owner's answer
+  if (!window.speechSynthesis) return next();
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.lang = "hi-IN";
+  u.onend = next;
+  u.onerror = next;
   speechSynthesis.speak(u);
 }
 function reply(text) { $("status").textContent = text; say(text); }
-function listen() {
+function getRec() {
+  if (rec) return rec;
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) return reply("Is browser mein mic nahi chalta. Neeche type kijiye.");
-  const r = new SR();
-  r.lang = "hi-IN";
-  r.interimResults = true;
-  const btn = $("mic");
-  btn.classList.add("on");
-  r.onresult = (ev) => {
+  if (!SR) return null;
+  rec = new SR();
+  rec.lang = "hi-IN";
+  rec.interimResults = true;
+  rec.onresult = (ev) => {
     const res = ev.results[ev.results.length - 1];
     $("transcript").textContent = res[0].transcript;
     if (!res.isFinal) return;
+    retries = 0;
     if (res[0].confidence && res[0].confidence < 0.4) return reply("Awaaz saaf nahi aayi, dobara boliye.");
     handleText(res[0].transcript);
   };
-  r.onerror = (ev) => {
-    if (ev.error === "not-allowed") reply("Mic ki permission dijiye.");
-    else if (ev.error === "no-speech") reply("Awaaz saaf nahi aayi, dobara boliye.");
-    else reply("Mic mein dikkat. Neeche type kijiye.");
+  rec.onerror = (ev) => {
+    if (ev.error === "not-allowed") $("status").textContent = "Mic ki permission dijiye (Chrome mein lock icon dabake Allow kijiye).";
+    else if (ev.error === "no-speech") {
+      retries += 1;
+      if (retries <= 1) reply("Awaaz saaf nahi aayi, dobara boliye.");
+      else $("status").textContent = "Mic dabake boliye.";
+    } else $("status").textContent = "Mic mein dikkat. Neeche type kijiye.";
   };
-  r.onend = () => btn.classList.remove("on");
-  r.start();
+  rec.onend = () => { listening = false; $("mic").classList.remove("on"); };
+  return rec;
+}
+function startRec() {
+  const r = getRec();
+  if (!r) { $("status").textContent = "Is browser mein mic nahi chalta. Neeche type kijiye."; return; }
+  if (listening) return;
+  try { r.start(); listening = true; $("mic").classList.add("on"); } catch (err) {}
+}
+function listen() {
+  if (listening && rec) { rec.stop(); return; }
+  retries = 0;
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  startRec();
 }
 
 // Screen
@@ -223,12 +268,12 @@ function render() {
   $("balances").innerHTML = Object.entries(db.balances)
     .map(([n, b]) => `<span class="${b > 0 ? "red" : "green"}">${cap(n)}: ₹${b}</span>`).join(" &nbsp; ");
   $("stock").textContent = Object.entries(db.stock).map(([i, q]) => `${cap(i)} ${q}kg`).join(", ");
-  $("rows").innerHTML = db.entries.slice().reverse().map((r) =>
-    `<tr><td>${cap(r.customer)}</td><td>${cap(r.item)}</td><td>${r.qty || ""}</td><td>${r.bill || ""}</td><td>${r.received || ""}</td><td>${r.due > 0 ? r.due : ""}</td></tr>`).join("");
+  $("rows").innerHTML = db.entries.map((r, i) => ({ r, i })).reverse().map(({ r, i }) =>
+    `<tr><td>${r.date}<br>${r.time || ""}${isRepeat(r, i) ? '<br><span class="rep">Repeat?</span>' : ""}</td><td>${cap(r.customer)}</td><td>${cap(r.item)}</td><td>${r.qty || ""}</td><td>${r.bill || ""}</td><td>${r.received || ""}</td><td>${r.due > 0 ? r.due : ""}</td><td><button class="del" onclick="removeAt(${i})" aria-label="Delete entry">🗑</button></td></tr>`).join("");
 }
 function downloadCsv() {
-  const head = "Date,Customer,Item,Qty,Bill,Received,Baaki,Type\n";
-  const body = db.entries.map((r) => [r.date, r.customer, r.item, r.qty, r.bill, r.received, r.due, r.type].join(",")).join("\n");
+  const head = "Date,Time,Customer,Item,Qty,Bill,Received,Baaki,Type\n";
+  const body = db.entries.map((r) => [r.date, r.time || "", r.customer, r.item, r.qty, r.bill, r.received, r.due, r.type].join(",")).join("\n");
   const blob = new Blob(["\ufeff" + head + body], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);

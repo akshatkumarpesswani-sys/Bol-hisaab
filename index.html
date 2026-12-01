@@ -24,6 +24,8 @@
   .red { color: #c62828; font-weight: 600; } .green { color: #1b7f3b; font-weight: 600; }
   h3 { margin: 18px 0 4px; }
   .dl { margin-top: 10px; font-size: 16px; padding: 10px 16px; }
+  .rep { color: #e65100; font-size: 12px; font-weight: 600; }
+  .del { border: 0; background: none; font-size: 18px; padding: 2px 4px; }
 </style>
 </head>
 <body>
@@ -38,8 +40,8 @@
   <div id="card"><div id="cardText"></div><button id="yes">Haan</button><button id="no">Nahi</button></div>
   <form id="textForm"><input id="textIn" placeholder="Ya yahan type kijiye" autocomplete="off"><button>Bhejo</button></form>
   <h3>Customer baaki</h3><div id="balances"></div>
-  <h3>Aaj ki entries</h3>
-  <table><thead><tr><th>Customer</th><th>Item</th><th>Qty</th><th>Bill</th><th>Mila</th><th>Baaki</th></tr></thead><tbody id="rows"></tbody></table>
+  <h3>Entries (galat ho to 🗑 dabaiye)</h3>
+  <table><thead><tr><th>Date/Time</th><th>Customer</th><th>Item</th><th>Qty</th><th>Bill</th><th>Mila</th><th>Baaki</th><th></th></tr></thead><tbody id="rows"></tbody></table>
   <h3>Stock</h3><div id="stock"></div>
   <button class="dl" id="csv">Download Excel (CSV)</button>
 </main>
